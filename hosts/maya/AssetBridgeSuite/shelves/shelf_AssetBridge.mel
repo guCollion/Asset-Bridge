@@ -1,0 +1,10 @@
+global proc shelf_AssetBridge()
+{
+    shelfButton
+        -label "Asset Bridge"
+        -annotation "Asset Bridge | Unity / Unreal Engine / Godot / Blender / 3ds Max"
+        -image1 "commandButton.png"
+        -imageOverlayLabel "AB"
+        -sourceType "python"
+        -command "from asset_bridge_suite import maya_panel; maya_panel.show()";
+}

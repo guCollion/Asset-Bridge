@@ -1,0 +1,50 @@
+Asset Bridge  手动安装
+
+制作：孤克恩guCollion
+
+使用统一安装器时无需再做以下操作。手动安装请先备份现有同名文件，不要覆盖不同版本或自己修改过的文件。
+
+Blender
+在「偏好设置 → 插件 → 从磁盘安装」选择 Asset-Bridge-Blender.zip，勾选 Asset Bridge。
+如果安装器已经复制过插件，只在偏好设置里勾选即可。
+
+其他软件
+解压 Asset-Bridge-Plugins.zip。各软件目录里已经按下面的相对路径整理好文件。
+只把对应软件目录内的内容复制到配置或项目目录。请保留里面的目录层次。
+
+3ds Max
+把 3ds Max 目录里的 scripts 合并到 %LOCALAPPDATA%\Autodesk\3dsMax\~~ - 64bit\CHS。
+其他语言请用对应的用户目录。Max 的 MAXScript 侦听器输入 getDir #userScripts 可查看实际 scripts 路径。
+入口为 scripts\startup\AssetBridge1.ms，程序文件在 scripts\AssetBridge1\asset_bridge_suite。
+启动后会增加 Asset Bridge 工具栏和 Asset Bridge 类别的宏命令。
+
+Maya 
+把 Maya 目录下的 modules 合并到当前用户的「文档\maya」或自定义 MAYA_APP_DIR。
+modules 里应有 AssetBridgeSuite.mod 和同级的 AssetBridgeSuite 文件夹。
+重启后查找 AssetBridge 工具架。如果工具架未出现，可在脚本编辑器的 Python 页运行下面两行。
+from asset_bridge_suite import maya_panel
+maya_panel.show()
+
+Unity
+把 Unity 目录下的 Assets 合并到项目。请一起复制 Assets\AssetBridge\Editor 下的 AssetBridgeWindow.cs 和 UnityEditSender.cs，发回模型需要两者。
+这是编辑器助手，基础 FBX 导入可跳过这一步。
+
+Unreal Engine
+把 Unreal Engine 目录的 Plugins\AssetBridgeUE 放到项目的 Plugins 文件夹下。
+重启项目后在插件页面确认 Asset Bridge UE 已启用。
+
+Godot
+把 Godot 目录内的 addons 合并到包含 project.godot 的项目根目录。
+可单独解压 Asset-Bridge-Godot.zip 到项目根目录。确保插件位于 addons/asset_bridge/plugin.cfg。
+在「项目 → 项目设置 → 插件」启用 Asset Bridge，打开底部面板。基础发送无需安装助手。
+
+停用与回退
+可直接用 AssetBridge-Setup.exe 勾选对应目录，点击「卸载所选」，确认后会备份已识别的插件文件。
+Blender 可以直接在偏好设置中取消勾选。UE 可以在项目插件页停用接收端。
+其余组件可以在关闭软件后，把本次新增的专用脚本和目录备份移出加载位置，重新打开软件即可。
+Unity 建议在编辑器内一起处理对应的 .meta，不要移动其他项目资源。保留场景、模型、贴图和 SourceArt。
+切回旧版时不要同时打开两套面板。
+
+源码
+解压 Asset-Bridge-Source.zip 后，进入源码目录，在 Windows 运行 python build.py build。
+使用 Python 3 和系统 .NET Framework 的 C# 编译器，生成安装器、手动安装载荷和 Blender ZIP。

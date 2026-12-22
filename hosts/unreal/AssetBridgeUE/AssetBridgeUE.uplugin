@@ -1,0 +1,16 @@
+{
+  "FileVersion": 3,
+  "Version": 1,
+  "VersionName": "0.1.0",
+  "FriendlyName": "Asset Bridge UE",
+  "Description": "Receive static FBX meshes in the Unreal Editor from local Asset Bridge senders.",
+  "Category": "Editor",
+  "CreatedBy": "Asset Bridge",
+  "EnabledByDefault": true,
+  "CanContainContent": true,
+  "Installed": false,
+  "Plugins": [
+    {"Name":"PythonScriptPlugin", "Enabled":true, "TargetAllowList":["Editor"]},
+    {"Name":"EditorScriptingUtilities", "Enabled":true, "TargetAllowList":["Editor"]}
+  ]
+}
