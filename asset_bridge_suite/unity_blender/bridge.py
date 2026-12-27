@@ -8,7 +8,9 @@ import bpy
 from bpy.app.handlers import persistent
 from bpy.props import CollectionProperty, PointerProperty, StringProperty
 
+from . import transfer
 from .transfer import asset_name, destination, publish, check_texture_name
+from ..unity_edit import check_scene_name
 
 # Never authorize unattended exports just by opening a .blend.
 authorized = set()
@@ -94,7 +96,7 @@ def images_for_export(objects):
     return names.values()
 
 
-def write_fbx(context, objects, path, previous="", textures="{}", guid=""):
+def write_fbx(context, objects, path, previous="", textures="{}", guid="", replacement=None):
     check_members(context, objects)
     if context.mode not in {'OBJECT', 'EDIT_MESH'}:
         raise ValueError("请切换到物体模式后重试")
@@ -121,7 +123,10 @@ def write_fbx(context, objects, path, previous="", textures="{}", guid=""):
                 folder.mkdir(exist_ok=True)
                 (folder / name).write_bytes(image.packed_file.data)
 
-    fingerprint, manifest = publish(path, previous, export, json.loads(textures), guid=guid)
+    if replacement:
+        fingerprint, manifest = replacement.write(transfer, path, export)
+    else:
+        fingerprint, manifest = publish(path, previous, export, json.loads(textures), guid=guid)
     return fingerprint, json.dumps(manifest, ensure_ascii=False)
 
 
@@ -129,9 +134,27 @@ def parent_name(obj):
     return obj.parent.name if obj.parent else ""
 
 
-def send(context):
+def live(scene, link):
+    return any(m.obj and scene.objects.get(m.obj.name) == m.obj for m in link.members)
+
+
+def check_name(scene, path, root, guid=''):
+    check_scene_name(path, root, ((l.path, l.guid) for l in scene.asset_bridge.links
+                                  if live(scene, l)), guid)
+
+
+def new_link(scene, path):
+    links = scene.asset_bridge.links
+    for i in reversed(range(len(links))):
+        if Path(links[i].path) == path and not live(scene, links[i]):
+            authorized.discard(key(links[i]))
+            links.remove(i)
+    return links.add()
+
+
+def send_target(context):
     settings = context.scene.asset_bridge
-    _, folder = destination(settings.directory)
+    root, folder = destination(settings.directory)
     objects = list(context.selected_objects)
     check_members(context, objects)
     if any(for_object(settings, obj) for obj in objects):
@@ -139,8 +162,15 @@ def send(context):
     active = context.active_object
     source = active if active in objects else objects[0]
     path = folder / asset_name(settings.filename.strip() or source.name)
-    checksum, textures = write_fbx(context, objects, path)
-    link = settings.links.add()
+    check_name(context.scene, path, root)
+    return path, objects
+
+
+def send(context, replacement=None):
+    settings = context.scene.asset_bridge
+    path, objects = send_target(context)
+    checksum, textures = write_fbx(context, objects, path, replacement=replacement)
+    link = new_link(context.scene, path)
     link.uid = uuid.uuid4().hex
     link.path = str(path)
     link.checksum = checksum
@@ -188,26 +218,40 @@ class AB_OT_receive_unity(bpy.types.Operator):
 def bind_unity(context, req):
     from ..ab_exchange import blender_host
     settings=context.scene.asset_bridge
-    if any(Path(item.path)==req.path or item.guid==req.guid for item in settings.links):
-        raise ValueError("当前场景已有此绑定，请选中原物体同步，或在空场景中接收最新版")
+    check_name(context.scene, req.path, req.root, req.guid)
     if context.mode!='OBJECT':
         raise ValueError("请切回物体模式后重试")
     for name in req.models:
         if bpy.data.objects.get(name):
             raise ValueError("场景中已有同名物体，请先改名或在空场景接收："+name)
+    # Blender retains unused meshes and materials after an object is removed.
+    # Free names only for local orphan data, never for a material in real use.
+    leftovers = []
     for name in req.materials:
-        if bpy.data.materials.get(name):
+        mat = bpy.data.materials.get(name)
+        if mat is None:
+            continue
+        users = bpy.data.user_map(subset={mat}).get(mat, set())
+        if (mat.library or mat.use_fake_user or mat.users > len(users)
+                or any(not isinstance(u, bpy.types.Mesh) or u.users or u.library for u in users)):
             raise ValueError("已有同名材质，请在空场景接收，避免 Unity 材质引用变化："+name)
+        leftovers.append((mat, name))
     source=req.checkout()
     before={ob.as_pointer() for ob in bpy.data.objects}
-    blender_host.import_fbx(source)
+    try:
+        for mat, name in leftovers:
+            mat.name = "AB_unused_" + uuid.uuid4().hex
+        blender_host.import_fbx(source)
+    finally:
+        for mat, name in leftovers:
+            mat.name = name  # Blender numbers the orphan if the new model took its name.
     objects=[ob for ob in bpy.data.objects if ob.as_pointer() not in before]
     check_members(context,objects)
     if ({ob.name:parent_name(ob) for ob in objects}!=req.parents or
             {ob.name for ob in objects if ob.type=='MESH'}!=req.meshes):
         raise ValueError("导入后层级或名称发生变化，保留新增物体，未绑定原文件")
     req.validate()
-    link=settings.links.add()
+    link=new_link(context.scene, req.path)
     link.uid=uuid.uuid4().hex
     link.path=str(req.path)
     link.guid=req.guid

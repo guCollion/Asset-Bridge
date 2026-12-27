@@ -6,6 +6,7 @@ import tempfile
 import time
 import uuid
 from . import protocol as wire
+from .. import engine_send
 from .transfer import publish_images, commit
 
 
@@ -60,7 +61,7 @@ def destination(directory):
     raise ValueError("请选择包含 .uproject 的项目或其 Content 子目录")
 
 
-def send(directory,filename,export_func):
+def send(directory,filename,export_func,bindings=(),confirm=None):
     root,folder=destination(directory)
     name=re.sub(r'(?i)\.fbx$', '',filename.strip())
     if not name or any(ch in name for ch in '/\\:') or name in ('.','..'):
@@ -71,30 +72,45 @@ def send(directory,filename,export_func):
     package='/Game/'+'/'.join((*folder.relative_to(root/'Content').parts,name))
     uid=uuid.uuid4().hex
     source,target,request,report=wire.paths(root,package,uid)
-    if target.exists() or target.with_suffix('.umap').exists() or source.parent.exists():
-        raise ValueError("同名 UE 资产或来源已存在，请换名或使用已绑定的同步")
+    engine_send.check_scene(root, source, bindings)
+    proposal = None
+    if target.with_suffix('.umap').exists():
+        raise ValueError("同名 UE 地图已存在，已停止发送")
+    if target.exists() or source.parent.exists():
+        receipt = wire.local(source.parent/'bridge.json')
+        if not receipt.is_file() or not source.is_file():
+            raise ValueError("同名 UE 资产没有可核对的 Asset Bridge 来源，请换名")
+        old = wire.read(receipt)
+        if old['package'] != package or wire.validate(root,old)[0] != source:
+            raise ValueError("UE 绑定不匹配，请换名")
+        proposal = engine_send.confirm_existing(source, 'UE', [target, receipt], confirm)
     record=dict(id=uid,path=str(source),package=package,project=str(root))
-    return _publish(record,export_func,True)
+    return _publish(record,export_func,True,proposal)
 
 
 def sync(record,export_func):
     return _publish(dict(record),export_func,False)
 
 
-def _publish(record,export_func,first):
+def _publish(record,export_func,first,proposal=None):
     root=Path(record['project']).resolve(strict=True)
     uid,package=record['id'],record['package']
     source,target,request,report=wire.paths(root,package,uid)
     if Path(record['path'])!=source or not target.parent.is_dir() or not is_project(root):
         raise ValueError("绑定路径已改变，请核对 UE 项目")
-    with tempfile.TemporaryDirectory(prefix='.ab-ue-',dir=str(root)) as staging:
+    with engine_send.files.writer_lock(root, source, root/'Saved'/'AssetBridgeUE'/'Locks'), tempfile.TemporaryDirectory(prefix='.ab-ue-',dir=str(root)) as staging:
         staged=Path(staging)/source.name
         export_func(staged)
         with staged.open('rb') as f:
             if not f.read(23).startswith(b'Kaydara FBX Binary') or staged.stat().st_size < 256:
                 raise ValueError("FBX 导出不完整")
         fingerprint=wire.digest(staged)
-        if first:
+        if proposal:
+            if target.with_suffix('.umap').exists():
+                raise ValueError("同名 UE 地图已存在")
+            proposal.backup(staged)
+            old = dict(hash=proposal.checksum, images=proposal.textures)
+        elif first:
             if target.exists() or target.with_suffix('.umap').exists():
                 raise ValueError("UE 资产已存在")
             source.parent.mkdir(parents=True,exist_ok=False)

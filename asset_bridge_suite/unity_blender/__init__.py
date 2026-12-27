@@ -76,9 +76,33 @@ class AB_OT_send(bpy.types.Operator):
     bl_label = "发送到 Unity"
     bl_description = "将选中的网格和空物体合为一个新 FBX 文件，并记录同步关系"
 
+    def invoke(self, context, event):
+        from ..unity_edit import Replacement
+        try:
+            path, objects = bridge.send_target(context)
+            if path.exists():
+                self.proposal = Replacement(path)
+                self.selection = {o.as_pointer() for o in objects}
+                return context.window_manager.invoke_props_dialog(
+                    self, width=510, title="覆盖已有 Unity 模型？", confirm_text="备份并覆盖")
+        except Exception as exc:
+            return fail(self, context, exc)
+        return self.execute(context)
+
+    def draw(self, context):
+        self.layout.label(text="目标已有同名文件", icon='ERROR')
+        path = str(self.proposal.path)
+        for start in range(0, len(path), 42):
+            self.layout.label(text=path[start:start+42])
+        self.layout.label(text="将替换整个 FBX 和同名贴图，保留 .meta。")
+        self.layout.label(text="模型结构变化可能影响 Unity 引用。取消可换名发送。")
+
     def execute(self, context):
         try:
-            link = bridge.send(context)
+            proposal = getattr(self, "proposal", None)
+            if proposal and self.selection != {o.as_pointer() for o in context.selected_objects}:
+                raise ValueError("选区已改变，请重新发送")
+            link = bridge.send(context, proposal)
             message = "已发送 " + Path(link.path).name
             bridge.note(context.scene, message)
             self.report({'INFO'}, message)
@@ -208,10 +232,13 @@ class AB_PT_main(bpy.types.Panel):
                 lines(layout, context, f"{len(objects)} 个物体 → {name}", 'FILE_3D')
             else:
                 layout.label(text="请选择静态网格", icon='INFO')
-            row = layout.row()
-            row.enabled = bool(settings.directory and objects)
-            row.scale_y = 1.55
-            row.operator("asset_bridge.send", icon='EXPORT')
+            if not settings.directory:
+                layout.label(text="选择目标文件夹后即可发送", icon='INFO')
+            else:
+                row = layout.row()
+                row.enabled = bool(objects)
+                row.scale_y = 1.55
+                row.operator("asset_bridge.send", icon='EXPORT')
         last = bridge.status.get(context.scene.as_pointer())
         if last:
             clock, message, error = last

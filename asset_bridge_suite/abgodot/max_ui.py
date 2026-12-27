@@ -74,7 +74,7 @@ def _export(nodes, path):
                 rt.clearSelection()
 
 
-def send(directory, filename=""):
+def send(directory, filename="", confirm=None):
     nodes = list(rt.selection)
     if not nodes:
         raise ValueError("请先选择静态几何体")
@@ -87,7 +87,14 @@ def send(directory, filename=""):
     if name.lower().endswith(".fbx"):
         name = name[:-4]
     members = [_describe(n) for n in nodes]
-    record = client.send(str(directory), name, lambda p: _export(nodes, p))
+    bindings = [(r["project"], r["path"]) for r in records if any(
+        rt.maxOps.getNodeByHandle(m[0]) is not None for m in r["max_nodes"])]
+    def export(path):
+        if members != [_describe(n) for n in rt.selection] or records != read():
+            raise ValueError("场景或选区发生变化，请重新发送")
+        _export(nodes, path)
+    record = client.send(str(directory), name, export, bindings, confirm)
+    records = [r for r in records if Path(r["path"]) != Path(record["path"])]
     record["max_nodes"] = members
     _store(records + [record])
     return record
@@ -217,6 +224,8 @@ class Panel(W.QDialog):
         self.color = button("示例灯换色 · 绿 / 红", self.recolor)
         self.go = button("发送到 Godot", self.transfer)
         self.go.setObjectName("primary")
+        self.filename.textChanged.connect(lambda _: self.refresh())
+        self.filename.returnPressed.connect(self.go.click)
         self.auto = W.QCheckBox("保存时同步此模型 · 仅本次打开有效")
         self.auto.clicked.connect(lambda checked: self.run(lambda: self.toggle(checked)))
         layout.addWidget(self.auto)
@@ -300,7 +309,7 @@ class Panel(W.QDialog):
             record = _match(nodes, records)
             self.receiver.setText(client.status(record) if record else "")
             sig = ([(n.handle, n.name) for n in nodes], [token(r) for r in records],
-                   self.directory, frozenset(enabled))
+                   self.directory, self.filename.text(), frozenset(enabled))
             if sig == self.signature:
                 return
             self.manage.clear()
@@ -322,11 +331,16 @@ class Panel(W.QDialog):
             self.path.setToolTip(record["path"] if record else self.directory)
             self.filename.setPlaceholderText((nodes[0].name if nodes else "资产名") + " · 可选")
             self.go.setText(f"同步更新 · {len(record['max_nodes'])} 个绑定物体" if record else "发送到 Godot")
-            self.go.setEnabled(bool(nodes and (record or self.directory)))
+            if not nodes:
+                self.go.setText("发送到 Godot · 请先选中模型")
+            elif not record and not self.directory:
+                self.go.setText("选择目标文件夹并发送…")
+            self.go.setEnabled(True)
             self.signature = sig
         except Exception as exc:
             self.note(exc, True)
             self.signature = None
+            self.go.setText("暂时无法发送 · 请查看下方提示")
             self.go.setEnabled(False)
 
     def current(self):
@@ -336,10 +350,20 @@ class Panel(W.QDialog):
         return record
 
     def transfer(self):
+        from ..max_unity.panel import Panel as UnityPanel
+        if not list(rt.selection):
+            self.note("请先在视口中选中模型，文件名会保留。", True)
+            return
         if self.current():
             record = sync(self.uid)
         else:
-            record = send(self.directory, self.filename.text())
+            if not self.directory:
+                self.browse()
+                if not self.directory:
+                    self.note("已取消，未发送模型")
+                    return
+            record = send(self.directory, self.filename.text(),
+                          lambda item: UnityPanel.confirm_replace(self, item.path, item.engine))
             self.filename.clear()
         self.note("已写入 " + Path(record["path"]).name)
 

@@ -160,8 +160,21 @@ def export_fbx(staged, roots, meshes):
             shutil.copyfile(str(src), str(side / src.name))
 
 
+def confirm_replace(path):
+    yes, cancel = "备份并覆盖", "取消"
+    return cmds.confirmDialog(title="覆盖已有模型？",
+        message=str(path) + "\n将替换整个 FBX 和同名贴图，引用该文件的场景也会更新。",
+        button=[yes, cancel], defaultButton=cancel, cancelButton=cancel,
+        dismissString=cancel) == yes
+
+
+def live_unity(items):
+    return [(item["path"], item.get("guid")) for item in items
+            if item["mode"] == "unity" and any(cmds.ls(k,long=True) for k in item["members"])]
+
+
 def send(directory, filename="", mode="unity"):
-    _, folder = transfer.output_folder(directory, mode)
+    root, folder = transfer.output_folder(directory, mode)
     roots = selected()
     members, meshes = inspect(roots)
     items = links()
@@ -171,8 +184,22 @@ def send(directory, filename="", mode="unity"):
     path = folder / transfer.asset_name(name)
     record = dict(id=uuid.uuid4().hex, mode=mode, path=str(path), members=members,
                   roots=[node_id(n) for n in roots])
-    record["hash"], record["images"] = transfer.publish(
-        path, "", lambda p: export_fbx(p, roots, meshes), {}, mode)
+    def export(p):
+        export_fbx(p, roots, meshes)
+    proposal = None
+    if mode == "unity":
+        from ...unity_edit import Replacement, check_scene_name
+        check_scene_name(path, root, live_unity(items))
+        if path.exists():
+            proposal = Replacement(path)
+            if not confirm_replace(path):
+                raise ValueError("已取消覆盖，原文件未修改")
+    if proposal:
+        result = proposal.write(transfer, path, export)
+    else:
+        result = transfer.publish(path, "", export, {}, mode)
+    record["hash"], record["images"] = result
+    items = [item for item in items if Path(item["path"]) != path]
     store(items + [record])
     return record
 
@@ -182,9 +209,8 @@ def check_unity_request(request):
     request.validate()
     if not re.fullmatch("[0-9a-f]{32}", request.guid):
         raise ValueError("Unity 资产 GUID 无效")
-    for item in links():
-        if Path(item["path"]) == request.path:
-            raise ValueError("当前场景已绑定此 FBX，请选中原模型。要重新导入请先解除绑定并在空场景中接收")
+    from ...unity_edit import check_scene_name
+    check_scene_name(request.path, request.root, live_unity(links()), request.guid)
 
 
 def bind_unity(request, roots):
@@ -202,7 +228,7 @@ def bind_unity(request, roots):
     record = dict(id=uuid.uuid4().hex, mode="unity", path=str(request.path),
                   guid=request.guid, hash=request.checksum, images=dict(request.textures),
                   members=members, roots=[node_id(n) for n in roots])
-    store(items + [record])
+    store([item for item in items if Path(item["path"]) != request.path] + [record])
     return record
 
 

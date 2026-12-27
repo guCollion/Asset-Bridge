@@ -32,6 +32,7 @@ class Panel(W.QDialog):
         self.directory = ""
         self.uid = None
         self.signature = None
+        self.busy = False
         layout = W.QVBoxLayout(self)
         layout.setContentsMargins(16,16,16,16)
         layout.setSpacing(9)
@@ -67,6 +68,8 @@ class Panel(W.QDialog):
         layout.addWidget(self.filename)
         self.color = button("示例灯换色   ·   绿 / 红", self.recolor)
         self.go = button("发送到 Unity", self.transfer, True)
+        self.filename.textChanged.connect(lambda _: self.refresh())
+        self.filename.returnPressed.connect(self.go.click)
         self.auto = W.QCheckBox("保存时同步此模型 · 仅本次打开有效")
         self.auto.clicked.connect(lambda checked:self.run(lambda:self.toggle(checked)))
         layout.addWidget(self.auto)
@@ -88,11 +91,15 @@ class Panel(W.QDialog):
         self.status.setStyleSheet("color:" + ("#ffab95" if error else "#88e0c7"))
 
     def run(self, task):
+        if self.busy:
+            return
+        self.busy = True
         try:
             task()
         except Exception as exc:
             self.note(exc, True)
         finally:
+            self.busy = False
             self.signature = None
             self.refresh()
 
@@ -111,11 +118,14 @@ class Panel(W.QDialog):
             self.note("已选择文件夹")
 
     def refresh(self):
+        if self.busy:
+            return
         try:
             nodes = list(rt.selection)
             links = core.read()
             signature = (rt.maxFilePath, rt.maxFileName, [(n.handle,n.name) for n in nodes],
-                         [(l['id'], l['path']) for l in links], tuple(core.enabled))
+                         [(l['id'], l['path']) for l in links], tuple(core.enabled),
+                         self.directory, self.filename.text())
             if self.signature == signature:
                 return
             self.manage.clear()
@@ -131,19 +141,29 @@ class Panel(W.QDialog):
             self.color.setVisible(core.demo_material() is not None)
             self.auto.setVisible(bool(link))
             self.unbind.setVisible(bool(link))
-            self.go.setEnabled(bool(nodes and (self.directory or link)))
+            self.go.setEnabled(True)
             self.full_path = link['path'] if link else self.directory
             self.path.setToolTip(self.full_path)
             self.path.setText(self.path.fontMetrics().elidedText(
                 self.full_path or "尚未选择 Assets 目录", C.Qt.ElideMiddle, max(280, self.width()-48)))
-            self.go.setText(f"同步更新  ·  {len(link['nodes'])} 个绑定物体" if link else "发送到 Unity")
-            self.go.setToolTip("更新原 Unity 资产：" + self.full_path if link else "发送选中的静态模型")
+            if link:
+                title = f"同步更新  ·  {len(link['nodes'])} 个绑定物体"
+            elif not nodes:
+                title = "发送到 Unity · 请先选中模型"
+            elif not self.directory:
+                title = "选择目标文件夹并发送…"
+            else:
+                title = "发送到 Unity"
+            self.go.setText(title)
+            self.go.setToolTip("更新原 Unity 资产：" + self.full_path if link else title)
             self.auto.setChecked(bool(link and core.token(link) in core.enabled))
             self.filename.setPlaceholderText((nodes[0].name+".fbx") if nodes else "文件名 · 可选")
             self.signature = signature
         except Exception as exc:
             self.note(exc, True)
             self.signature = None
+            self.go.setText("暂时无法发送 · 请查看下方提示")
+            self.go.setToolTip(str(exc))
             self.go.setEnabled(False)
 
     def link(self):
@@ -153,13 +173,36 @@ class Panel(W.QDialog):
         return link
 
     def transfer(self):
+        if not list(rt.selection):
+            self.note("请在视口中选中要发送的模型，文件名会保留。", True)
+            return
         link = self.link()
         if link:
             result = core.sync(link['id'])
         else:
-            result = core.send(self.directory,self.filename.text())
+            if not self.directory:
+                self.browse()
+                if not self.directory:
+                    self.note("已取消，未发送模型")
+                    return
+            result = core.send(self.directory,self.filename.text(), self.confirm_replace)
+            if result is None:
+                self.note("已取消覆盖，原文件未修改。可换名发送。")
+                return
             self.filename.clear()
         self.note(("已同步 " if link else "已发送 ") + Path(result['path']).name)
+
+    def confirm_replace(self, path, engine="Unity"):
+        box = W.QMessageBox(W.QMessageBox.Warning, "覆盖已有 " + engine + " 模型？",
+                            "目标已有同名文件，是否备份后覆盖？",
+                            W.QMessageBox.Yes | W.QMessageBox.Cancel, self)
+        box.setTextFormat(C.Qt.PlainText)
+        box.setInformativeText(str(path) + "\n\n将替换整个 FBX 和同名贴图。"
+                               "引用它的场景也会更新，模型结构变化可能影响引用。")
+        box.button(W.QMessageBox.Yes).setText("备份并覆盖")
+        box.button(W.QMessageBox.Cancel).setText("取消")
+        box.setDefaultButton(W.QMessageBox.Cancel)
+        return box.exec_() == W.QMessageBox.Yes
 
     def toggle(self, enabled):
         key = core.token(self.link())

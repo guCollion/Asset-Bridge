@@ -5,6 +5,7 @@ import uuid
 import re
 from pathlib import Path
 from ..abue import transfer, protocol
+from .. import engine_send
 
 def destination(directory):
     path = Path(directory)
@@ -44,14 +45,20 @@ def _receipt(root, uid):
         raise ValueError("绑定编号无效")
     return protocol.local(root/'.asset_bridge'/(uid+'.json'))
 
-def send(directory, filename, export_func):
+def send(directory, filename, export_func, bindings=(), confirm=None):
     root,folder=destination(directory)
     path=folder/transfer.asset_name(filename)
-    if os.path.lexists(str(path)+'.import'):
+    engine_send.check_scene(root, path, bindings)
+    meta = Path(str(path)+'.import')
+    proposal = None
+    if path.is_file():
+        proposal = engine_send.confirm_existing(path, 'Godot', [meta], confirm)
+    elif os.path.lexists(meta):
         raise ValueError("已存在同名 Godot 导入设置，请换名")
     record=dict(id=uuid.uuid4().hex,project=str(root),path=str(path),
                 package='res://'+path.relative_to(root).as_posix())
-    return _publish(record, export_func, {})
+    old = dict(hash=proposal.checksum,images=proposal.textures) if proposal else {}
+    return _publish(record, export_func, old, proposal)
 
 def sync(record,export_func):
     path=Path(record['path'])
@@ -64,12 +71,19 @@ def sync(record,export_func):
         raise ValueError("绑定记录已变更，停止同步")
     return _publish(record, export_func, old)
 
-def _publish(record,export_func,old):
+def _publish(record,export_func,old,proposal=None):
     path=Path(record['path'])
     receipt=_receipt(Path(record['project']),record['id'])
     receipt.parent.mkdir(exist_ok=True)
-    fingerprint,images=transfer.publish(path,old.get('hash',''),export_func,old.get('images',{}),mode='exchange')
-    protocol.write(receipt,dict(package=record['package'],hash=fingerprint,images=images))
+    def export(staged):
+        export_func(staged)
+        if proposal:
+            proposal.backup(staged)
+        elif not old and os.path.lexists(str(path)+'.import'):
+            raise ValueError("Godot 导入设置已出现，请重新核对目标")
+    with engine_send.files.writer_lock(Path(record['project']), path, receipt.parent/'Locks'):
+        fingerprint,images=transfer.publish(path,old.get('hash',''),export,old.get('images',{}),mode='exchange')
+        protocol.write(receipt,dict(package=record['package'],hash=fingerprint,images=images))
     return dict(record)
 
 def status(record):

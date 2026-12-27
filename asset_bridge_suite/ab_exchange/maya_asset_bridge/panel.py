@@ -272,6 +272,11 @@ class Panel:
         if self.current():
             record = core.sync(self.uid)
         else:
+            if not cmds.textField(self.folder, query=True, text=True).strip():
+                self.browse()
+                if not cmds.textField(self.folder, query=True, text=True).strip():
+                    self.note("已取消，未发送模型")
+                    return
             record = core.send(cmds.textField(self.folder,query=True,text=True),
                                cmds.textField(self.filename,query=True,text=True),self.target())
             cmds.textField(self.filename,edit=True,text="")

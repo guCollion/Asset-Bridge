@@ -76,9 +76,40 @@ class ABUE_OT_send(bpy.types.Operator):
     bl_label = "发送到 Unreal Engine"
     bl_description = "将选中的网格和空物体合为一个新 FBX 文件，并记录同步关系"
 
+    def invoke(self, context, event):
+        return self.submit(context, True)
+
+    def draw(self, context):
+        self.layout.label(text="将备份并替换 FBX 和同名贴图，引用的模型会更新。", icon='ERROR')
+        path = str(self.proposal.path)
+        for start in range(0, len(path), 42):
+            self.layout.label(text=path[start:start+42])
+
     def execute(self, context):
+        return self.submit(context, False)
+
+    def submit(self, context, interactive):
+        from ..engine_send import Existing
         try:
-            link = bridge.send(context)
+            proposal = getattr(self, 'proposal', None)
+            if proposal:
+                proposal.verify()
+                if self.selection != {o.as_pointer() for o in context.selected_objects}:
+                    raise ValueError("选区发生变化，请重试")
+            def confirm(item):
+                if not proposal or item.path != proposal.path:
+                    raise ValueError("目标发生变化，请重试")
+                proposal.verify()
+                return True
+            try:
+                link = bridge.send(context, confirm if proposal else None)
+            except Existing as item:
+                if not interactive:
+                    raise
+                self.proposal = item
+                self.selection = {o.as_pointer() for o in context.selected_objects}
+                return context.window_manager.invoke_props_dialog(
+                    self, width=510, title="覆盖已有模型？", confirm_text="备份并覆盖")
             message = "已发送 " + Path(link.path).name
             bridge.note(context.scene, message)
             self.report({'INFO'}, message)
@@ -207,10 +238,13 @@ class ABUE_PT_main(bpy.types.Panel):
                 lines(layout, context, f"{len(objects)} 个物体 → {name}", 'FILE_3D')
             else:
                 layout.label(text="请选择静态网格", icon='INFO')
-            row = layout.row()
-            row.enabled = bool(settings.directory and objects)
-            row.scale_y = 1.55
-            row.operator("asset_bridge_ue.send", icon='EXPORT')
+            if not settings.directory:
+                layout.label(text="选择目标文件夹后即可发送", icon='INFO')
+            else:
+                row = layout.row()
+                row.enabled = bool(objects)
+                row.scale_y = 1.55
+                row.operator("asset_bridge_ue.send", icon='EXPORT')
         last = bridge.status.get(context.scene.as_pointer())
         if last:
             clock, message, error = last

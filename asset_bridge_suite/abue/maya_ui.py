@@ -67,7 +67,11 @@ def send(directory, filename=""):
     if name.lower().endswith(".fbx"):
         name = name[:-4]
     ids = [core.node_id(node) for node in roots]
-    record = client.send(str(folder), name, lambda path: core.export_fbx(path, roots, meshes))
+    bindings = [(r["project"],r["path"]) for r in records if any(
+        cmds.ls(k,long=True) for k in r["maya_members"])]
+    record = client.send(str(folder), name, lambda path: core.export_fbx(path, roots, meshes),
+                         bindings, lambda item: core.confirm_replace(item.path))
+    records = [r for r in records if Path(r["path"]) != Path(record["path"])]
     record.update(maya_roots=ids, maya_members=members)
     _store(records + [record])
     return record
@@ -297,6 +301,11 @@ class Panel:
         if item:
             record = sync(item["id"])
         else:
+            if not cmds.textField(self.folder, query=True, text=True).strip():
+                self.browse()
+                if not cmds.textField(self.folder, query=True, text=True).strip():
+                    self.note("已取消，未发送模型")
+                    return
             record = send(cmds.textField(self.folder, query=True, text=True),
                           cmds.textField(self.filename, query=True, text=True))
             cmds.textField(self.filename, edit=True, text="")

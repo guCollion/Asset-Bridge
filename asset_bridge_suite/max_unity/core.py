@@ -6,6 +6,7 @@ import uuid
 import pymxs
 from pymxs import runtime as rt
 from . import transfer
+from ..unity_edit import Replacement, check_scene_name
 
 # Stored on the scene root, not the selected nodes. Clones get new handles.
 APP_ID = 149831512
@@ -51,7 +52,7 @@ def describe(n):
 def validate(nodes, allow_dummy=False):
     if not nodes or not any(rt.superClassOf(n) == rt.GeometryClass for n in nodes):
         raise ValueError("请选择至少一个静态模型")
-    if len({n.name for n in nodes}) != len(nodes):
+    if len({n.name.casefold() for n in nodes}) != len(nodes):
         raise ValueError("选中的物体有重名，请先改为不同名称")
     for n in nodes:
         dummy = allow_dummy and str(rt.classOf(n)).casefold() == "dummy"
@@ -118,18 +119,45 @@ def export(staged, nodes):
             copyfile(src, dest / src.name)
 
 
-def send(directory, filename=""):
+def live_links(links):
+    # A deleted group may still have a saved entry on the scene root.
+    # Keep partial groups protected until the artist explicitly unlinks them.
+    return [link for link in links if any(
+        rt.maxOps.getNodeByHandle(entry[0]) is not None for entry in link["nodes"])]
+
+
+def add_binding(original, link):
+    # Replace only a dead binding for the same path. Keep all other scene data.
+    path = Path(link["path"])
+    records = [item for item in original if Path(item["path"]) != path]
+    store(records + [link])
+    for item in original:
+        if Path(item["path"]) == path:
+            enabled.discard(token(item))
+
+
+def send(directory, filename="", confirm=None):
     nodes = list(rt.selection)
     validate(nodes)
-    links = read()
+    original = read()
+    links = live_links(original)
     if selected_link(nodes, links):
         raise ValueError("选区有已绑定物体，请同步或先解除绑定")
-    _, folder = transfer.destination(directory)
+    root, folder = transfer.destination(directory)
     path = folder / transfer.asset_name(filename.strip() or nodes[0].name)
+    check_scene_name(path, root, ((l["path"],l.get("guid")) for l in links))
     link = dict(id=uuid.uuid4().hex, nodes=[describe(n) for n in nodes], path=str(path))
-    link['hash'], link['images'] = transfer.publish(path, "", lambda p: export(p, nodes), {})
-    links.append(link)
-    store(links)
+    if path.exists() and confirm:
+        proposal = Replacement(path)
+        if not confirm(path):
+            return None
+        if read() != original or [describe(n) for n in rt.selection] != link["nodes"]:
+            raise ValueError("场景或选区已改变，请重新发送")
+        result = proposal.write(transfer, path, lambda p: export(p, nodes))
+    else:
+        result = transfer.publish(path, "", lambda p: export(p, nodes), {})
+    link['hash'], link['images'] = result
+    add_binding(original, link)
     return link
 
 
@@ -140,10 +168,10 @@ def receive_unity(request):
     if running:
         raise RuntimeError("正在保存 Max 场景，请稍后重试")
     request.validate()
-    links = read()
-    if any(Path(link["path"]) == request.path or link.get("guid") == request.guid
-           for link in links):
-        raise ValueError("该 Unity 资产已绑定。请选中原模型，或在新场景接收。")
+    original = read()
+    links = live_links(original)
+    check_scene_name(request.path, request.root,
+                     ((l["path"],l.get("guid")) for l in links), request.guid)
     before = {node.handle: node.name for node in rt.objects}
     used = {name.casefold() for name in before.values()}
     for name in request.models:
@@ -170,12 +198,12 @@ def receive_unity(request):
                for n in nodes):
             raise ValueError("导入后的父级关系与原 FBX 不一致")
         request.validate()
-        if links != read():
+        if original != read():
             raise RuntimeError("接收期间场景绑定发生变化")
         link = dict(id=uuid.uuid4().hex, path=str(request.path), guid=request.guid,
                     hash=request.checksum, images=dict(request.textures),
                     nodes=[describe(n) for n in nodes])
-        store(links + [link])
+        add_binding(original, link)
     except Exception as exc:
         # A failed Max import can still have created nodes. Never clean up by
         # name or delete unrelated artist work when a late check fails.

@@ -150,10 +150,10 @@ def consume(box,session,callback):
         return "Unity · "+result['message']
 
 @contextmanager
-def writer_lock(root,path):
+def writer_lock(root,path,lock_dir=None):
     # An OS byte-range lock is released even if the exporting host crashes.
     key=hashlib.sha256(os.path.normcase(str(path.relative_to(root))).encode('utf8')).hexdigest()
-    folder=local(root/'Library'/'AssetBridge'/'Locks')
+    folder=local(lock_dir or root/'Library'/'AssetBridge'/'Locks')
     folder.mkdir(parents=True,exist_ok=True)
     with local(folder/(key+'.lck')).open('a+b') as lock:
         lock.seek(0)
@@ -168,12 +168,12 @@ def writer_lock(root,path):
             raise ValueError("另一位使用者正在写入同一 FBX，请稍后重新检查版本") from exc
         yield
 
-def backups():
+def backups(engine='Unity'):
     override=os.environ.get('ASSET_BRIDGE_BACKUP_ROOT')
-    return local(Path(override) if override else Path(os.environ.get('LOCALAPPDATA',str(Path.home())))/'AssetBridge'/'Backups'/'Unity')
+    return local(Path(override) if override else Path(os.environ.get('LOCALAPPDATA',str(Path.home())))/'AssetBridge'/'Backups'/engine)
 
-def backup(path,checksum,manifest,guid):
-    folder=backups()/(time.strftime('%Y%m%d-%H%M%S')+'-'+uuid.uuid4().hex[:10])
+def backup(path,checksum,manifest,guid,engine='Unity'):
+    folder=backups(engine)/(time.strftime('%Y%m%d-%H%M%S')+'-'+uuid.uuid4().hex[:10])
     folder.mkdir(parents=True)
     copy_model(path,folder,checksum,manifest)
     meta=local(Path(str(path)+'.meta'))
@@ -183,7 +183,41 @@ def backup(path,checksum,manifest,guid):
     (folder/'original.json').write_text(json.dumps(data,ensure_ascii=False,indent=2),'utf8')
     return folder
 
-def publish(transfer,path,previous,export,known,guid=''):
+def check_scene_name(path, root, bindings, guid=''):
+    """Only live members in this scene can reserve an asset name in this project."""
+    for other, other_guid in bindings:
+        other = Path(other)
+        if root / 'Assets' not in other.parents:
+            continue
+        if other.name.casefold() == path.name.casefold() or (guid and guid == other_guid):
+            raise ValueError("当前场景已有同名绑定，请选中原模型同步，或换个名称：" + str(other))
+
+
+class Replacement:
+    """Pin the file the artist saw at confirmation, not the one found later."""
+    def __init__(self, path):
+        self.path = local(path)
+        require(path.is_file(), "目标不是普通 FBX 文件")
+        self.checksum = digest(path)
+        self.textures = images(path)
+        self.meta = local(Path(str(path) + '.meta'))
+        self.meta_hash = digest(self.meta) if self.meta.is_file() else None
+        self.guid = read_guid(path) if self.meta_hash else ''
+        Structure(path)
+
+    def verify(self, path):
+        require(path == self.path, "目标已切换，请重新发送")
+        local(self.meta)
+        current = digest(self.meta) if self.meta.is_file() else None
+        require(current == self.meta_hash and images(path) == self.textures,
+                "确认后 Unity 导入设置或贴图发生变化，请重新发送")
+
+    def write(self, transfer, path, export):
+        self.verify(path)
+        return publish(transfer, path, self.checksum, export, self.textures, replacement=self)
+
+
+def publish(transfer,path,previous,export,known,guid='',replacement=None):
     root,folder=transfer.destination(path.parent)
     require(folder==path.parent and path.suffix.lower()=='.fbx'
             and path.name.casefold()==transfer.asset_name(path.name).casefold(), "原绑定路径无效")
@@ -194,6 +228,8 @@ def publish(transfer,path,previous,export,known,guid=''):
         if guid:
             require(read_guid(path)==guid,"Unity GUID 已改变，原资产已被替换，停止同步")
         transfer.verify(path,previous)
+        if replacement:
+            replacement.verify(path)
         if guid:
             require(images(path)==known,"Unity 贴图已变更，已停止同步，请重新接收最新版")
     check()
@@ -207,8 +243,10 @@ def publish(transfer,path,previous,export,known,guid=''):
             check()
             if guid:
                 Structure(path).compare(Structure(staged))
+            if replacement:
+                Structure(staged)
             if previous:
-                backup(path,previous,images(path),guid)
+                backup(path,previous,images(path),replacement.guid if replacement else guid)
                 check()
             updated=transfer.publish_images(staged,path,known)
             if guid:

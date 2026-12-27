@@ -127,7 +127,7 @@ def parent_name(obj):
     return obj.parent.name if obj.parent else ""
 
 
-def send(context):
+def send(context, confirm=None):
     settings = context.scene.asset_bridge_ue
     _, folder = client.destination(settings.directory)
     objects = list(context.selected_objects)
@@ -136,7 +136,14 @@ def send(context):
         raise ValueError("选区包含已绑定物体，请先同步或解除绑定")
     active = context.active_object
     source = active if active in objects else objects[0]
-    record = client.send(folder, settings.filename.strip() or source.name, exporter(context,objects))
+    bindings = [(json.loads(l.record)["project"], l.path) for l in settings.links
+                if any(m.obj and context.scene.objects.get(m.obj.name) == m.obj for m in l.members)]
+    record = client.send(folder, settings.filename.strip() or source.name,
+                         exporter(context,objects), bindings, confirm)
+    for i in reversed(range(len(settings.links))):
+        if Path(settings.links[i].path) == Path(record["path"]):
+            authorized.discard(key(settings.links[i]))
+            settings.links.remove(i)
     link = settings.links.add()
     link.uid = record["id"]
     link.path = record["path"]
